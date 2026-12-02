@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#dfe9f7">
+<title>Queu Remote</title>
+<style>
+  :root { --ink:#1d2a4a; --blue:#4d8dff; --blue2:#a9c8ff; --sil:#eef3fb; --sil2:#cfd9ea; --pink:#ff7aa8; --red:#ff5a6b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:linear-gradient(#e9f0fc,#cdd9ee); color:var(--ink);
+    font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif; overscroll-behavior:none; }
+  body { display:flex; flex-direction:column; padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:10px 4px 6px; }
+  h1 { margin:0; font-size:20px; letter-spacing:.5px; }
+  h1 small { font-weight:400; opacity:.6; font-size:13px; }
+  .pill { font-size:12px; padding:4px 10px; border-radius:99px; background:#fff; border:2px solid var(--ink); }
+  .pill.ok { background:#c9f5d9; } .pill.bad { background:#ffd3d8; }
+  #pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; padding:4px 0 10px; }
+  .btn { border:3px solid var(--ink); border-radius:18px; background:linear-gradient(#ffffff,var(--sil2));
+    box-shadow:0 4px 0 var(--ink); padding:12px 4px 10px; font:inherit; color:var(--ink); font-weight:700; font-size:14px;
+    display:flex; flex-direction:column; align-items:center; gap:4px; touch-action:manipulation; user-select:none; }
+  .btn .em { font-size:30px; line-height:1; }
+  .btn:active, .btn.hit { transform:translateY(4px); box-shadow:0 0 0 var(--ink); background:linear-gradient(#fff,var(--blue2)); }
+  .btn.big { grid-column:span 3; flex-direction:row; justify-content:center; gap:12px; font-size:22px; padding:16px;
+    background:linear-gradient(#ffe3e7,#ff9aa6); }
+  .btn.big .em { font-size:36px; }
+  #chatwrap { flex:1; min-height:0; display:flex; flex-direction:column; background:#fff; border:3px solid var(--ink); border-radius:16px; overflow:hidden; margin-bottom:10px; }
+  #chathead { display:flex; justify-content:space-between; align-items:center; padding:6px 10px; background:var(--blue); color:#fff; font-weight:700; font-size:13px; }
+  #chathead label { font-weight:400; display:flex; gap:6px; align-items:center; }
+  #chat { flex:1; overflow-y:auto; padding:6px 10px; font-size:14px; line-height:1.35; }
+  .msg { padding:3px 0; border-bottom:1px dashed #e0e7f3; word-break:break-word; }
+  .msg b { color:var(--blue); }
+  .msg.cmd { background:#fff6cf; margin:0 -10px; padding:3px 10px; }
+  .msg.cmd .t { font-weight:700; color:#c2410c; }
+  .msg.me b { color:var(--pink); }
+  .sys { text-align:center; opacity:.55; font-size:12px; padding:6px; }
+  #setup { display:none; margin:20px 4px; padding:16px; background:#fff; border:3px solid var(--ink); border-radius:16px; }
+  #setup input { width:100%; font:inherit; padding:10px; border:2px solid var(--ink); border-radius:10px; margin:8px 0; }
+  #setup button { font:inherit; font-weight:700; padding:10px 16px; border:3px solid var(--ink); border-radius:12px; background:var(--blue2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>queu <small>remote</small></h1>
+  <span id="st" class="pill">ready</span>
+</header>
+
+<div id="setup">
+  <b>One-time setup</b><br>
+  Paste your secret name from <code>private-config.js</code> (the <code>remoteTopic</code> line):
+  <input id="topicIn" placeholder="queu-xxxxxxxxxxxxxxxxxxxx" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button id="topicSave">Save</button>
+</div>
+
+<div id="pad"></div>
+
+<div id="chatwrap">
+  <div id="chathead"><span>kenziequeues chat</span><label><input type="checkbox" id="onlyCmd"> commands only</label></div>
+  <div id="chat"></div>
+</div>
+
+<script>
+// ---------- SETTINGS ----------
+const CHANNEL = "kenziequeues";
+// Queu's chat commands (so the panel can highlight them). Keep in sync with script.js if you add more.
+const COMMANDS = ["!pet","!boop","!dance","!feed","!sing","!hug","!sleep"];
+const OWNER_COMMANDS = ["!scream","!jumpscare","!shock","!boo","!ah","!rage","!dizzy","!confused"];
+// Buttons: label, emoji, which reaction to send
+const BUTTONS = [
+  ["SCARE!","😱","scream","big"],
+  ["Angry","💢","angry"], ["Dizzy","😵‍💫","dizzy"], ["Confused","❓","confused"],
+  ["Wave","👋","wave"], ["Bounce","❗","bounce"], ["Blush","😳","blush"],
+  ["Dance","🎵","dance"], ["Burp","🫧","burp"], ["Sing","🎤","sing"],
+  ["Love","💗","love"], ["Hungry","🍽️","hungry"], ["Relax","😌","relax"],
+];
+
+// ---------- SECRET NAME (never stored in this page) ----------
+let topic = "";
+try {
+  const h = location.hash.replace(/^#/, "");
+  if (/^queu-[a-z0-9]{10,}$/i.test(h)) { localStorage.setItem("queuTopic", h); history.replaceState(null, "", location.pathname); }
+  topic = localStorage.getItem("queuTopic") || "";
+} catch (e) { const h = location.hash.replace(/^#/, ""); if (/^queu-/.test(h)) topic = h; }
+
+const $ = (id) => document.getElementById(id);
+const st = (t, cls) => { $("st").textContent = t; $("st").className = "pill " + (cls || ""); };
+
+if (!topic) $("setup").style.display = "block";
+$("topicSave").onclick = () => {
+  const v = $("topicIn").value.trim();
+  if (!/^queu-[a-z0-9]{10,}$/i.test(v)) { st("name looks wrong", "bad"); return; }
+  topic = v; try { localStorage.setItem("queuTopic", v); } catch (e) {}
+  $("setup").style.display = "none"; st("ready");
+};
+
+// ---------- BUTTONS ----------
+let lastSend = 0;
+async function send(name, el) {
+  if (!topic) { $("setup").style.display = "block"; return; }
+  if (Date.now() - lastSend < 400) return;     // stops accidental double taps
+  lastSend = Date.now();
+  el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 150);
+  if (navigator.vibrate) navigator.vibrate(30);
+  try {
+    const r = await fetch("https://ntfy.sh/" + encodeURIComponent(topic), { method:"POST", body:name });
+    if (!r.ok) throw new Error(r.status);
+    st("sent: " + name, "ok");
+  } catch (e) { st("couldn't send", "bad"); }
+  setTimeout(() => st("ready"), 1800);
+}
+BUTTONS.forEach(([label, em, name, cls]) => {
+  const b = document.createElement("button");
+  b.className = "btn " + (cls || "");
+  b.innerHTML = '<span class="em">' + em + '</span><span>' + label + '</span>';
+  b.addEventListener("click", () => send(name, b));
+  $("pad").appendChild(b);
+});
+
+// ---------- CHAT MONITOR (read-only, no login) ----------
+const chat = $("chat");
+function addLine(html, cls) {
+  const d = document.createElement("div"); d.className = cls; d.innerHTML = html;
+  const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+  chat.appendChild(d);
+  while (chat.children.length > 200) chat.removeChild(chat.firstChild);
+  if (nearBottom) chat.scrollTop = chat.scrollHeight;
+}
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+$("onlyCmd").onchange = () => chat.classList.toggle("onlycmd", $("onlyCmd").checked);
+const css = document.createElement("style");
+css.textContent = "#chat.onlycmd .msg:not(.cmd){display:none}";
+document.head.appendChild(css);
+
+function connectChat() {
+  let retry = 1000, ws;
+  const open = () => {
+    try { ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443"); } catch (e) { return; }
+    ws.onopen = () => { retry = 1000; ws.send("PASS SCHMOOPIIE"); ws.send("NICK justinfan" + Math.floor(10000 + Math.random()*89999)); ws.send("JOIN #" + CHANNEL); addLine("connected to chat", "sys"); };
+    ws.onmessage = (ev) => {
+      ev.data.split("\r\n").forEach((line) => {
+        if (line.startsWith("PING")) { ws.send("PONG :tmi.twitch.tv"); return; }
+        const m = line.match(/^:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$/);
+        if (!m) return;
+        const user = m[1], text = m[2], w = text.trim().split(/\s+/)[0].toLowerCase();
+        const isCmd = COMMANDS.includes(w) || OWNER_COMMANDS.includes(w);
+        const me = user.toLowerCase() === CHANNEL;
+        addLine("<b>" + esc(user) + ":</b> " + (isCmd ? '<span class="t">' + esc(text) + "</span>" : esc(text)),
+                "msg" + (isCmd ? " cmd" : "") + (me ? " me" : ""));
+      });
+    };
+    ws.onclose = () => { addLine("chat disconnected, retrying...", "sys"); setTimeout(open, retry); retry = Math.min(retry*2, 30000); };
+  };
+  open();
+}
+connectChat();
+
+// keep the phone screen awake while the panel is open (if the phone allows it)
+async function wake() { try { if (navigator.wakeLock) await navigator.wakeLock.request("screen"); } catch (e) {} }
+wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
+</script>
+</body>
+</html>
